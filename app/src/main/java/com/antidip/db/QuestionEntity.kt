@@ -45,5 +45,12 @@ data class QuestionEntity(
      * 「科目过半徽章」与「年级无所不知」成就的判定；不随答错重置。
      */
     @ColumnInfo(name = "answered_correct")
-    val answeredCorrect: Boolean = false
+    val answeredCorrect: Boolean = false,
+
+    /**
+     * V2.6（用户要求 2026-12-07）：题目讲解（拍照录题时 AI 自动生成，
+     * 录制阶段展示、错题本展示）。空串表示无讲解。
+     */
+    @ColumnInfo(name = "explanation")
+    val explanation: String = ""
 )

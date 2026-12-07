@@ -185,5 +185,17 @@
                 android:value="androidx.startup" />
         </provider>
 
+        <!-- V2.6 拍照录题兜底：应用内相机连续返回空白帧时切换系统相机，
+             临时题目图片经 FileProvider 交给相机应用写入。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
     </application>
 </manifest>

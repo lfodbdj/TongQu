@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [QuestionEntity::class], version = 3, exportSchema = true)
+@Database(entities = [QuestionEntity::class], version = 4, exportSchema = true)
 abstract class QuizDatabase : RoomDatabase() {
 
     abstract fun questionDao(): QuestionDao
@@ -55,6 +55,18 @@ abstract class QuizDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Migration v3 -> v4 (V2.6, 2026-12-07):
+         *  - add the `explanation` column (拍照录题 AI 自动生成的题目讲解，默认空串)
+         */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE questions ADD COLUMN explanation TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun getInstance(context: Context): QuizDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -62,7 +74,7 @@ abstract class QuizDatabase : RoomDatabase() {
                     QuizDatabase::class.java,
                     "anti_addiction_quiz.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                 INSTANCE = instance
                 instance

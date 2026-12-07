@@ -67,6 +67,13 @@ object Constants {
     const val DEFAULT_AI_ENDPOINT = "https://api.siliconflow.cn/v1/chat/completions"
     const val DEFAULT_AI_MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 
+    /**
+     * V2.6（用户要求 2026-12-07）：题目讲解专用文本模型。视觉模型（VL）做纯
+     * 文字讲解会出现复读/跑题，改用文本模型更稳；仅在端点指向硅基流动时启用，
+     * 其它端点回退到家长配置的模型。
+     */
+    const val DEFAULT_EXPLAIN_MODEL = "deepseek-ai/DeepSeek-V3.2"
+
     // ---- V2.3 按题答题台账（用户要求 2026-11-24）：
     //  1) 同一题累计答错次数 → 递增扣减（1/2/5/10），按内容+年级指纹持久化；
     //  2) 同一题已获答对加分次数（question_bonus_tally）→ 满 2 次后答对只得 0 分。

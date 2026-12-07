@@ -218,6 +218,73 @@ object AiJudge {
         jpegBase64: String
     ): ParsedQuestion? = extractQuestionsFromImage(context, jpegBase64).firstOrNull()
 
+    // ------------------------------------------------------------------
+    // V2.6 题目讲解（用户要求 2026-12-07：拍照录入后自动进行题目讲解）：
+    // 用文本模型为一道题生成 2-3 句小学生能懂的讲解（思路 + 关键步骤 + 答案），
+    // 随题目一起入库，录入页与错题本展示。
+    // ------------------------------------------------------------------
+
+    private fun explainSystemPrompt(): String =
+        "你是小学老师，为题目写讲解。直接输出讲解文字本身：先一句思路，再写算式或" +
+            "关键步骤，最后点明答案。不要复述题目，不要 Markdown，不分行，80 字以内。"
+
+    /**
+     * 生成题目讲解。返回 null = 未配置 AI / 网络失败（调用方不展示讲解，
+     * 不阻塞录入流程）。
+     *
+     * V2.6：硅基流动端点下优先用文本模型 [Constants.DEFAULT_EXPLAIN_MODEL]
+     * （实测视觉模型写讲解会复读/跑题），失败再回退到家长配置的模型。
+     */
+    suspend fun explainQuestion(
+        context: Context,
+        content: String,
+        answer: String,
+        subject: String = ""
+    ): String? {
+        val cfg = loadConfig(context) ?: return null
+        val subjLabel = when (subject) {
+            "chinese" -> "语文"; "math" -> "数学"; "english" -> "英语"
+            "science" -> "科学"; "moral" -> "道法"; else -> "常识"
+        }
+        val msg = "科目：$subjLabel 题目：${content.trim()} 答案：${answer.trim()}"
+        val preferTextModel = cfg.endpoint.contains("siliconflow", ignoreCase = true)
+        val primary = if (preferTextModel) cfg.copy(model = Constants.DEFAULT_EXPLAIN_MODEL) else cfg
+        var raw = requestContent(primary, textBody(primary, explainSystemPrompt(), msg))
+        if (raw == null && preferTextModel) {
+            // 讲解专用模型不可用时回退到家长配置的模型
+            raw = requestContent(cfg, textBody(cfg, explainSystemPrompt(), msg))
+        }
+        if (raw == null) return null
+        return cleanupExplanation(raw)
+    }
+
+    /** 纯文本请求体（无图片）。 */
+    private fun textBody(cfg: Config, system: String, user: String): JSONObject =
+        JSONObject().apply {
+            put("model", cfg.model)
+            put("temperature", 0.3)
+            put("max_tokens", 320)
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", system))
+                put(JSONObject().put("role", "user").put("content", user))
+            })
+        }
+
+    /** 清理讲解文本：去 ``` 包裹、压缩空白、限长 200 字。 */
+    private fun cleanupExplanation(raw: String): String? {
+        var t = raw.trim()
+        if (t.startsWith("```")) {
+            val nl = t.indexOf('\n')
+            if (nl >= 0) t = t.substring(nl + 1)
+            if (t.endsWith("```")) t = t.removeSuffix("```")
+        }
+        t = t.replace("\r", " ").replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+        // 去掉可能的前缀“讲解：”
+        t = t.removePrefix("讲解：").removePrefix("讲解:").trim()
+        if (t.isEmpty()) return null
+        return if (t.length > 200) t.substring(0, 200) + "…" else t
+    }
+
     /** 发起请求并返回 assistant 的 content 文本；失败返回 null。 */
     private suspend fun requestContent(cfg: Config, body: JSONObject): String? =
         withTimeout(TIMEOUT_MS) {

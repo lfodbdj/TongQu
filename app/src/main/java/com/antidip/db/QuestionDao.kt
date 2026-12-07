@@ -103,7 +103,19 @@ interface QuestionDao {
         "SELECT COUNT(*) FROM questions WHERE grade = :grade AND answered_correct = 1"
     )
     suspend fun getGradeAnsweredTotal(grade: Int): Int
+
+    /** V2.6 本年级所有非空讲解（错题本批量展示讲解用，避免 N+1 查询）。 */
+    @Query(
+        "SELECT content, explanation FROM questions " +
+            "WHERE grade = :grade AND explanation != ''"
+    )
+    suspend fun getExplanationsByGrade(grade: Int): List<ContentExplanation>
 }
+
+data class ContentExplanation(
+    val content: String,
+    val explanation: String
+)
 
 data class SubjectCount(
     val subject: String,

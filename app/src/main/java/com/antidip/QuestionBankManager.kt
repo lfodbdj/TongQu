@@ -527,7 +527,8 @@ class QuestionBankManager(private val context: Context) {
         type: String,
         content: String,
         options: List<String>,
-        answer: String
+        answer: String,
+        explanation: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val text = content.trim()
         if (text.isEmpty()) return@withContext false
@@ -539,11 +540,16 @@ class QuestionBankManager(private val context: Context) {
             content = text,
             options = if (isChoice) options.joinToString("|") else null,
             answer = answer.trim(),
-            difficulty = 1
+            difficulty = 1,
+            explanation = explanation.trim()
         )
         val ids = dao.insertAll(listOf(entity))
         ids.any { it != -1L }
     }
+
+    /** V2.6 本年级 content → 讲解 映射（错题本展示用，单次查询）。 */
+    suspend fun getExplanationsByGrade(grade: Int): Map<String, String> =
+        dao.getExplanationsByGrade(grade).associate { it.content to it.explanation }
 
     /**
      * Get the import directory path for display.

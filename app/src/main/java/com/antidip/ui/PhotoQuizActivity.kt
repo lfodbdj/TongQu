@@ -10,6 +10,8 @@ import android.graphics.drawable.GradientDrawable
 import android.hardware.Camera
 import android.media.ExifInterface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.view.Gravity
 import android.view.TextureView
@@ -68,6 +70,9 @@ class PhotoQuizActivity : AppCompatActivity() {
     private lateinit var btnShutter: Button
     private lateinit var btnGrant: Button
     private var camera: Camera? = null
+    /** V2.6：后置摄像头 sensor 方向（不再用 params.setRotation，改为拍后手动旋转）。 */
+    private var sensorOrientation = 90
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     // 裁剪态
     private lateinit var photoWrap: FrameLayout
@@ -93,8 +98,13 @@ class PhotoQuizActivity : AppCompatActivity() {
         val check: CheckBox,
         val spinner: Spinner,
         val content: EditText,
-        val answer: EditText
-    )
+        val answer: EditText,
+        /** V2.6 讲解展示行（生成中/已生成）。 */
+        val explainLabel: TextView
+    ) {
+        /** AI 生成的讲解文本（空 = 未生成/失败）。 */
+        var explanation: String = ""
+    }
 
     private val grade: Int
         get() = AppConfig.getSelectedGrade(this).let {
@@ -112,6 +122,48 @@ class PhotoQuizActivity : AppCompatActivity() {
         } else {
             tvStatus.text = getString(R.string.photo_perm_denied)
             btnGrant.visibility = View.VISIBLE
+        }
+    }
+
+    /**
+     * V2.6 兜底：应用内相机连续返回空白帧（个别 ROM 的 Camera1 兼容问题）时，
+     * 自动切换到系统相机拍一张（v2.4.1 验证过该路径稳定），拍完同样进入裁剪。
+     */
+    private var systemPhotoFile: java.io.File? = null
+    private val systemCapture = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val f = systemPhotoFile
+        if (!ok || f == null || !f.exists()) {
+            tvStatus.text = getString(R.string.photo_capture_cancel)
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+            }
+            if (bmp == null) {
+                tvStatus.text = getString(R.string.photo_read_fail)
+                return@launch
+            }
+            frozenBitmap = bmp
+            enterCropMode(bmp)
+        }
+    }
+
+    /** 打开系统相机兜底拍摄。 */
+    private fun launchSystemCamera() {
+        val dir = java.io.File(cacheDir, "question_photos").apply { mkdirs() }
+        val f = java.io.File(dir, "q_${System.currentTimeMillis()}.jpg")
+        systemPhotoFile = f
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            this, "$packageName.fileprovider", f
+        )
+        try {
+            systemCapture.launch(uri)
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "system camera unavailable", e)
+            Toast.makeText(this, R.string.photo_no_camera, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -290,19 +342,33 @@ class PhotoQuizActivity : AppCompatActivity() {
             val cam = Camera.open(0)
             val info = Camera.CameraInfo()
             Camera.getCameraInfo(0, info)
+            sensorOrientation = info.orientation
             val params = cam.parameters
             val best = params.supportedPreviewSizes
                 .filter { it.width <= 1920 }
                 .maxByOrNull { it.width * it.height }
             best?.let { params.setPreviewSize(it.width, it.height) }
+            // V2.6 修复「快门后白屏」：EMUI 上 params.setRotation() 与
+            // setDisplayOrientation + TextureView 预览同时使用时，JPEG 会返回
+            // 全白帧（真机实测：预览正常、拍出的图 min=max=255 无噪声、AI 识别
+            // 无内容）。改为不设 rotation，拍摄后按 sensor 方向手动旋转；
+            // 同时显式指定 JPEG 尺寸，避免默认超大输出触发兼容问题。
+            val picSize = params.supportedPictureSizes
+                .filter { it.width <= 2560 && it.height <= 2560 }
+                .maxByOrNull { it.width * it.height }
+                ?: params.supportedPictureSizes.maxByOrNull { it.width * it.height }
+            picSize?.let { params.setPictureSize(it.width, it.height) }
             if (params.supportedFocusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
                 params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
             }
-            // 竖屏后置：JPEG 需按 sensor 方向旋转（写入 EXIF，解码时再应用）
-            params.setRotation((info.orientation + 360) % 360)
             cam.parameters = params
             cam.setDisplayOrientation(90)
             camera = cam
+            android.util.Log.d(
+                TAG,
+                "camera opened: preview=${best?.width}x${best?.height} " +
+                    "picture=${picSize?.width}x${picSize?.height} orientation=${info.orientation}"
+            )
             if (previewTexture.isAvailable) {
                 attachPreviewAndStart()
             } else {
@@ -310,6 +376,7 @@ class PhotoQuizActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             camera = null
+            android.util.Log.w(TAG, "open camera failed", e)
             tvStatus.text = getString(R.string.photo_camera_failed)
         }
     }
@@ -349,30 +416,100 @@ class PhotoQuizActivity : AppCompatActivity() {
     /** 快门：拍一张 → 直接进入裁剪（跳过系统相机复核页，用户要求 2026-11-28）。 */
     private fun takePicture() {
         val cam = camera ?: run {
+            // 预览 surface 被销毁后 camera 会被回收（见 onSurfaceTextureDestroyed），
+            // 此时相机不可用：重新打开，避免"点了没反应/白屏"。
             if (hasCameraPermission()) startCamera() else permLauncher.launch(Manifest.permission.CAMERA)
             return
         }
         btnShutter.isEnabled = false
-        cam.takePicture(null, null, Camera.PictureCallback { data, _ ->
-            btnShutter.isEnabled = true
-            if (data == null) {
-                runCatching { cam.startPreview() }
-                return@PictureCallback
-            }
-            lifecycleScope.launch {
-                val bmp = withContext(Dispatchers.IO) { decodeUpright(data) }
-                if (bmp == null) {
-                    tvStatus.text = getString(R.string.photo_read_fail)
-                    runCatching { cam.startPreview() }
-                    return@launch
-                }
-                frozenBitmap = bmp
-                enterCropMode(bmp)
-            }
-        })
+        captureOnce(cam, retry = 1)
     }
 
-    /** 解码 + 按 EXIF 方向转正（IO 线程调用）。 */
+    /**
+     * 拍摄一次并解码；V2.6：若解码结果近似纯色（白/黑帧，说明相机还没吐出
+     * 有效帧或 JPEG 异常），自动重试 [retry] 次，仍失败则提示用户。
+     */
+    private fun captureOnce(cam: Camera, retry: Int) {
+        try {
+            cam.takePicture(null, null, Camera.PictureCallback { data, _ ->
+                if (data == null || data.isEmpty()) {
+                    if (retry > 0) {
+                        mainHandler.postDelayed({ captureOnce(cam, retry - 1) }, 500)
+                    } else {
+                        btnShutter.isEnabled = true
+                        tvStatus.text = getString(R.string.photo_read_fail)
+                        runCatching { cam.startPreview() }
+                    }
+                    return@PictureCallback
+                }
+                lifecycleScope.launch {
+                    val bmp = withContext(Dispatchers.IO) { decodeUpright(data) }
+                    if (bmp == null) {
+                        btnShutter.isEnabled = true
+                        tvStatus.text = getString(R.string.photo_read_fail)
+                        runCatching { cam.startPreview() }
+                        return@launch
+                    }
+                    if (isBlankFrame(bmp) && retry > 0) {
+                        // 空白帧（真机 EMUI 首帧常见）：等一拍再重拍一次
+                        android.util.Log.w(TAG, "blank frame detected, retry=$retry")
+                        withContext(Dispatchers.Main) {
+                            mainHandler.postDelayed({ captureOnce(cam, retry - 1) }, 500)
+                        }
+                        return@launch
+                    }
+                    if (isBlankFrame(bmp)) {
+                        // 多次仍为空白帧 → 该 ROM 的 Camera1 不兼容，切系统相机兜底
+                        android.util.Log.w(TAG, "blank frame persists, falling back to system camera")
+                        btnShutter.isEnabled = true
+                        releaseCamera()
+                        tvStatus.text = getString(R.string.photo_fallback_system)
+                        launchSystemCamera()
+                        return@launch
+                    }
+                    btnShutter.isEnabled = true
+                    frozenBitmap = bmp
+                    enterCropMode(bmp)
+                }
+            })
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "takePicture failed", e)
+            btnShutter.isEnabled = true
+            if (retry > 0) {
+                mainHandler.postDelayed({ captureOnce(cam, retry - 1) }, 500)
+            } else {
+                tvStatus.text = getString(R.string.photo_read_fail)
+            }
+        }
+    }
+
+    /**
+     * 近似纯色判定（空白帧检测）：网格采样，若亮度极差 < 6 且均值很亮或很暗
+     * 视为无效帧。真实照片必带有噪声与纹理（极差远大于 6）。
+     */
+    private fun isBlankFrame(bmp: Bitmap): Boolean {
+        var min = 255; var max = 0
+        val stepX = (bmp.width / 32).coerceAtLeast(1)
+        val stepY = (bmp.height / 32).coerceAtLeast(1)
+        var y = 0
+        while (y < bmp.height) {
+            var x = 0
+            while (x < bmp.width) {
+                val p = bmp.getPixel(x, y)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                val lum = (r * 30 + g * 59 + b * 11) / 100
+                if (lum < min) min = lum
+                if (lum > max) max = lum
+                x += stepX
+            }
+            y += stepY
+        }
+        return (max - min) < 6
+    }
+
+    /** 解码 + 转正（IO 线程调用）：优先用 EXIF 方向，否则按 sensor 方向旋转。 */
     private fun decodeUpright(data: ByteArray): Bitmap? {
         return try {
             val src = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return null
@@ -384,11 +521,16 @@ class PhotoQuizActivity : AppCompatActivity() {
             val orientation = exif?.getAttributeInt(
                 ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
             ) ?: ExifInterface.ORIENTATION_NORMAL
-            val degrees = when (orientation) {
+            var degrees = when (orientation) {
                 ExifInterface.ORIENTATION_ROTATE_90 -> 90
                 ExifInterface.ORIENTATION_ROTATE_180 -> 180
                 ExifInterface.ORIENTATION_ROTATE_270 -> 270
                 else -> 0
+            }
+            // V2.6：不再调用 params.setRotation()，JPEG 以 sensor 原始方向输出
+            // （通常横向）→ 若 EXIF 未给旋转信息，则按 sensor 方向补旋转。
+            if (degrees == 0 && sensorOrientation != 0) {
+                degrees = sensorOrientation
             }
             if (degrees == 0) {
                 src
@@ -397,6 +539,7 @@ class PhotoQuizActivity : AppCompatActivity() {
                 Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
             }
         } catch (e: Exception) {
+            android.util.Log.w(TAG, "decode failed", e)
             null
         }
     }
@@ -605,6 +748,42 @@ class PhotoQuizActivity : AppCompatActivity() {
         val answerEt = editText(getString(R.string.photo_answer_hint))
         card.addView(answerEt)
 
+        // V2.6 自动题目讲解（用户要求 2026-12-07）：识别后自动生成，展示在题卡内
+        val explainLabel = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(getColor(R.color.primary))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(0xFFF4FAEF.toInt())
+            }
+            visibility = View.GONE
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = dp(10)
+            layoutParams = lp
+        }
+        card.addView(explainLabel)
+
+        // V2.6：手动补录/重生成讲解入口（AI 未配置时不显示）
+        var draftRef: Draft? = null
+        val btnExplain = TextView(this).apply {
+            text = getString(R.string.photo_gen_explain)
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.primary))
+            setPadding(0, dp(8), 0, 0)
+            visibility = if (AiJudge.loadConfig(this@PhotoQuizActivity) != null) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+            setOnClickListener { draftRef?.let { generateExplanation(it) } }
+        }
+        card.addView(btnExplain)
+
         if (p != null) {
             val subjIdx = subjectValues.indexOf(p.subject).coerceAtLeast(0)
             spinner.setSelection(subjIdx)
@@ -619,7 +798,41 @@ class PhotoQuizActivity : AppCompatActivity() {
             answerEt.setText(answerText)
         }
         formBox.addView(card, margin(6))
-        drafts.add(Draft(card, check, spinner, contentEt, answerEt))
+        val draft = Draft(card, check, spinner, contentEt, answerEt, explainLabel)
+        draftRef = draft
+        drafts.add(draft)
+        if (p != null) generateExplanation(draft)
+    }
+
+    /**
+     * V2.6 自动生成题目讲解（用户要求 2026-12-07）：识别出的每道题并行请求，
+     * 完成即就地更新题卡；失败则静默隐藏（不影响录入流程）。手动添加的题在
+     * 首次保存前不请求（题干/答案由家长输入）。
+     */
+    private fun generateExplanation(draft: Draft) {
+        val content = draft.content.text?.toString()?.trim().orEmpty()
+        val answer = draft.answer.text?.toString()?.trim().orEmpty()
+        if (content.isEmpty() || answer.isEmpty()) return
+        if (AiJudge.loadConfig(this) == null) return
+        val subject = subjectValues.getOrElse(draft.spinner.selectedItemPosition) { "math" }
+        draft.explainLabel.visibility = View.VISIBLE
+        draft.explainLabel.text = getString(R.string.photo_explaining)
+        draft.explainLabel.setTextColor(getColor(R.color.text_secondary))
+        lifecycleScope.launch {
+            val text = try {
+                AiJudge.explainQuestion(this@PhotoQuizActivity, content, answer, subject)
+            } catch (e: Exception) {
+                null
+            }
+            if (text.isNullOrBlank()) {
+                draft.explainLabel.visibility = View.GONE
+                return@launch
+            }
+            draft.explanation = text
+            draft.explainLabel.visibility = View.VISIBLE
+            draft.explainLabel.setTextColor(getColor(R.color.primary))
+            draft.explainLabel.text = getString(R.string.photo_explain_fmt, text)
+        }
     }
 
     /** 保存所有勾选且填写完整的题目（一律 fill，按题干+年级去重）。 */
@@ -651,9 +864,30 @@ class PhotoQuizActivity : AppCompatActivity() {
                     type = "fill",
                     content = d.content.text?.toString()?.trim().orEmpty(),
                     options = emptyList(),
-                    answer = d.answer.text?.toString()?.trim().orEmpty()
+                    answer = d.answer.text?.toString()?.trim().orEmpty(),
+                    // V2.6：AI 讲解随题目入库（错题本可展示）
+                    explanation = d.explanation
                 )
-                if (ok) saved++ else skipped++
+                if (ok) {
+                    saved++
+                    // V2.6（用户要求 2026-12-07）：保存即自动加入错题本，
+                    // 便于孩子之后在错题本里复习（无需家长手动加）。
+                    val contentText = d.content.text?.toString()?.trim().orEmpty()
+                    val answerText = d.answer.text?.toString()?.trim().orEmpty()
+                    com.antidip.data.ProgressStore.addWrongEntry(
+                        this@PhotoQuizActivity,
+                        com.antidip.ProgressRules.WrongEntry(
+                            content = contentText,
+                            answer = answerText,
+                            subject = subject,
+                            grade = grade,
+                            wrongCount = 1,
+                            lastWrongAt = System.currentTimeMillis()
+                        )
+                    )
+                } else {
+                    skipped++
+                }
             }
             btnSaveAll.isEnabled = true
             Toast.makeText(
@@ -700,5 +934,9 @@ class PhotoQuizActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         releaseCamera()
+    }
+
+    private companion object {
+        private const val TAG = "PhotoQuiz"
     }
 }

@@ -277,10 +277,16 @@
     <string name="photo_answer_hint">标准答案</string>
     <string name="photo_add_manual">＋ 手动添加一道</string>
     <string name="photo_save_selected">💾 保存选中的题目（填空题）</string>
-    <string name="photo_saved_fmt">已保存 %1$d 道题到题库（跳过重复 %2$d 道）</string>
+    <string name="photo_saved_fmt">已保存 %1$d 道题并加入错题本（跳过重复 %2$d 道）</string>
     <string name="photo_need_checked">请至少勾选一道要保存的题目</string>
     <string name="photo_need_content">请填写题干</string>
     <string name="photo_need_answer">有题目缺少答案，请补齐或取消勾选</string>
+    <string name="photo_explaining">💡 讲解生成中…</string>
+    <string name="photo_gen_explain">💡 生成讲解 / 重生成</string>
+    <string name="photo_fallback_system">当前相机返回空白画面，已切换到系统相机，请重拍</string>
+    <string name="photo_capture_cancel">已取消拍照</string>
+    <string name="photo_explain_fmt">💡 讲解：%1$s</string>
+    <string name="growth_wrong_explain_fmt">💡 %1$s</string>
     <string name="home_photo_title">📷 拍照录题</string>
     <string name="home_photo_sub">拍照 → 裁剪 → AI 识别（可多题）→ 存为填空题</string>
     <string name="console_photo_entry">📷 拍照录题</string>

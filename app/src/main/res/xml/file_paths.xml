@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- V2.6 拍照录题兜底：连续白帧时切系统相机，临时图片经 FileProvider 共享。 -->
+<paths>
+    <cache-path name="question_photos" path="question_photos/" />
+</paths>
